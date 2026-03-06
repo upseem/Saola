@@ -1,0 +1,83 @@
+name: Build Desktop Packages
+
+on:
+  workflow_dispatch:
+  push:
+    branches:
+      - main
+
+jobs:
+  package:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: macos-14
+            artifact_name: saola-macos-arm64
+            ffmpeg_args: --platform darwin --arch arm64
+            make_args: --arch arm64
+            ytdlp_args: --platform darwin
+          - os: macos-13
+            artifact_name: saola-macos-x64
+            ffmpeg_args: --platform darwin --arch x64
+            make_args: --arch x64
+            ytdlp_args: --platform darwin
+          - os: windows-latest
+            artifact_name: saola-windows
+            ffmpeg_args: --platform win32 --arch x64
+            make_args: --arch x64
+            ytdlp_args: --platform win32
+
+    runs-on: ${{ matrix.os }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+
+      - name: Setup Node.js
+        uses: actions/setup-node@v4
+        with:
+          cache: npm
+          node-version: 22
+
+      - name: Install dependencies
+        run: npm ci
+
+      - name: Download bundled yt-dlp binary
+        env:
+          YT_DLP_VERSION: 2026.03.03
+        run: npm run download:yt-dlp -- ${{ matrix.ytdlp_args }}
+
+      - name: Download bundled ffmpeg binary
+        env:
+          FFMPEG_VERSION: 8.0.1
+        run: npm run download:ffmpeg -- ${{ matrix.ffmpeg_args }}
+
+      - name: Materialize Windows certificate
+        if: runner.os == 'Windows' && secrets.WINDOWS_CERT_BASE64 != ''
+        shell: pwsh
+        run: |
+          $certPath = Join-Path $env:RUNNER_TEMP "saola-signing-cert.pfx"
+          [IO.File]::WriteAllBytes($certPath, [Convert]::FromBase64String("${{ secrets.WINDOWS_CERT_BASE64 }}"))
+          "WINDOWS_CERT_FILE=$certPath" | Out-File -FilePath $env:GITHUB_ENV -Encoding utf8 -Append
+
+      - name: Run automated tests
+        run: npm test
+
+      - name: Build distributables
+        env:
+          APPLE_APP_SPECIFIC_PASSWORD: ${{ secrets.APPLE_APP_SPECIFIC_PASSWORD }}
+          APPLE_ID: ${{ secrets.APPLE_ID }}
+          APPLE_TEAM_ID: ${{ secrets.APPLE_TEAM_ID }}
+          SAOLA_TARGET_ARCH: ${{ contains(matrix.make_args, 'arm64') && 'arm64' || 'x64' }}
+          SAOLA_TARGET_PLATFORM: ${{ startsWith(matrix.os, 'windows') && 'win32' || 'darwin' }}
+          WINDOWS_CERT_PASSWORD: ${{ secrets.WINDOWS_CERT_PASSWORD }}
+          YT_DLP_VERSION: 2026.03.03
+        run: npm run make -- ${{ matrix.make_args }}
+
+      - name: Upload build artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          if-no-files-found: error
+          name: ${{ matrix.artifact_name }}
+          path: out/make/**/*
